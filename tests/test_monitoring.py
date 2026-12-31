@@ -261,3 +261,32 @@ def test_load_reference_says_how_to_get_it(tmp_path: Path) -> None:
 def test_supabase_urls_get_the_psycopg_driver() -> None:
     engine = drift.connect("postgresql://reader:secret@host:5432/postgres")
     assert (engine.url.drivername, engine.url.username) == ("postgresql+psycopg", "reader")
+
+
+def test_no_production_rows_at_all_is_reported_as_too_little(
+    training: Reference, tmp_path: Path
+) -> None:
+    # A month with no ratings and no requests: `read_sql_query` then returns the columns
+    # with dtype object, `in_window` included.
+    empty = Production(
+        ratings=pd.DataFrame(columns=["user_key", "movie_id", "rating", "in_window"]),
+        served=pd.DataFrame(columns=["movie_id", "position"]),
+        recommendations=pd.DataFrame(
+            columns=[
+                "user_key",
+                "strategy",
+                "n_items",
+                "n_clicks",
+                "best_rating_after",
+                "popularity_percentile",
+                "catalog_size",
+            ]
+        ),
+    )
+    summary = drift.build_report(training, empty, CFG, tmp_path, WHEN)
+    assert summary["status"] == NOT_ENOUGH
+    assert all(section["n_current"] == 0 for section in summary["sections"].values())
+    assert summary["online"] == {"n_lists": 0}
+    assert "not enough data" in (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "not enough data" in drift.markdown_summary(summary)
+    assert drift.flat_metrics(summary)["drift.n_columns_drifted"] == 0.0
