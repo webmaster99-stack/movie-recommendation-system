@@ -7,8 +7,8 @@ name: Deploy
 #
 # The frontend is not deployed here: Vercel builds `web/` itself on every push.
 #
-# Secrets: MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME, MLFLOW_TRACKING_PASSWORD (DagsHub,
-# to read the registry) and RENDER_DEPLOY_HOOK_URL. Variable: API_URL (the service's public
+# Secrets: MLFLOW_TRACKING_URI (`databricks`), DATABRICKS_HOST, DATABRICKS_TOKEN (to read the
+# registry) and RENDER_DEPLOY_HOOK_URL. Variable: API_URL (the service's public
 # address). Without the hook the image is still built and pushed, but nothing is deployed.
 on:
   workflow_run:
@@ -55,8 +55,8 @@ jobs:
         id: champion
         env:
           MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
-          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
-          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
         run: |
           # Without the address, the pipeline's local fallback would look in an empty registry.
           test -n "$MLFLOW_TRACKING_URI" || { echo "::error::MLFLOW_TRACKING_URI is not set"; exit 1; }

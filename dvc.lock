@@ -2437,8 +2437,8 @@ stages:
       nfiles: 9
     - path: src/recsys/registry/register.py
       hash: md5
-      md5: 829c8738fec71c056aed13424be6a4b9
-      size: 2694
+      md5: 184280548eb18b46c4c62af0d024a14f
+      size: 3579
     params:
       params.yaml:
         mlflow.registered_model: movie-recsys

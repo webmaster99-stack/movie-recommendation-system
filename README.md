@@ -24,7 +24,7 @@ flowchart LR
     feedback["app feedback snapshot"] --> retrain
     retrain --> export["export bundle"]
   end
-  export --> registry[("MLflow registry<br/>on DagsHub")]
+  export --> registry[("MLflow registry<br/>on Databricks")]
   registry -- "promote: gate,<br/>then champion" --> deploy["Deploy workflow:<br/>image on ghcr.io"]
   deploy --> api["FastAPI on Render"]
   web["Next.js on Vercel"] --> api
@@ -86,7 +86,7 @@ uv run pytest    # tests
 ### Data
 
 ```bash
-uv run dvc pull    # fetch the processed data from DagsHub (fast)
+uv run dvc pull    # fetch the processed data from the public remote (fast)
 uv run dvc repro   # or rebuild everything from GroupLens (checksum-verified)
 ```
 
@@ -94,7 +94,7 @@ Data: [MovieLens 32M](https://grouplens.org/datasets/movielens/32m/) by GroupLen
 its license (see `data/raw/ml-32m/README.txt`). F. Maxwell Harper and Joseph A. Konstan. 2015. *The MovieLens
 Datasets: History and Context.* ACM TiiS 5, 4: 19:1–19:19.
 
-Optional: copy `.env.example` to `.env` to log runs to DagsHub instead of the local `mlflow.db`.
+Optional: copy `.env.example` to `.env` to log runs to Databricks instead of the local `mlflow.db`.
 
 ## Results
 
@@ -351,8 +351,8 @@ After promoting a new model (`python -m recsys.registry.promote`), run the workf
 
 Setting it up from a fork takes four things:
 
-- **GitHub secrets** `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and
-  `MLFLOW_TRACKING_PASSWORD` (to read the registry). The first run pushes the image; make
+- **GitHub secrets** `MLFLOW_TRACKING_URI` (`databricks`), `DATABRICKS_HOST` and
+  `DATABRICKS_TOKEN` (to read the registry). The first run pushes the image; make
   the package public under the repository's Packages so Render can pull it.
 - **Render:** New > Blueprint, pointed at this repository. `render.yaml` describes the
   service and asks for `DATABASE_URL`, `SUPABASE_URL`, `TMDB_API_KEY` and `CORS_ORIGINS`.
@@ -434,7 +434,7 @@ For the deployed app:
   then run `scripts/grafana_sync.py --check` with `GRAFANA_URL`, `GRAFANA_TOKEN` and
   `MONITORING_DATABASE_URL` set. Choose where alerts are sent under Alerting > Contact points.
 - **GitHub:** the secret `MONITORING_DATABASE_URL`, and Settings > Pages > Source > GitHub
-  Actions. The workflow reuses the `MLFLOW_TRACKING_*` secrets for the DVC remote and MLflow.
+  Actions. The workflow reuses the `MLFLOW_TRACKING_URI` and `DATABRICKS_*` secrets.
 
 ## Retraining loop
 
@@ -444,7 +444,7 @@ The app's ratings go back into the model:
 uv run --env-file .env python -m recsys.feedback.snapshot   # app ratings -> data/app_feedback/
 uv run dvc add data/app_feedback
 uv run --env-file .env dvc repro       # app_feedback -> retrain -> export -> register (challenger)
-uv run dvc push && git add data/app_feedback.dvc dvc.lock metrics && git commit
+uv run dvc push -r r2 && git add data/app_feedback.dvc dvc.lock metrics && git commit
 uv run --env-file .env python -m recsys.registry.promote    # the gate, then `champion`
 ```
 
