@@ -27,7 +27,7 @@ from recsys.registry.gate import load_bundle, run_gate
 from recsys.registry.pull import download
 from recsys.registry.register import CHALLENGER, CHAMPION
 from recsys.utils.config import load_params
-from recsys.utils.mlflow_utils import configure_mlflow
+from recsys.utils.mlflow_utils import configure_mlflow, registered_model_name
 from recsys.utils.seed import make_deterministic
 
 
@@ -39,7 +39,7 @@ def main() -> int:
 
     configure_mlflow()
     params = load_params()
-    registered_model = params["mlflow"]["registered_model"]
+    registered_model = registered_model_name()
     client = MlflowClient()
     candidate = (
         client.get_model_version(registered_model, args.version)
@@ -72,8 +72,9 @@ def main() -> int:
             "gate_passed": str(report["passed"]).lower(),
             "gate_against": champion.version,
             "gate_test_difference": str(report["test"]["difference"]),
-            "gate_app_difference": str(report["app"]["difference"] if report["app"] else ""),
         }
+        if report["app"]:
+            tags["gate_app_difference"] = str(report["app"]["difference"])
         for key, value in tags.items():
             client.set_model_version_tag(registered_model, candidate.version, key, value)
         if not report["passed"]:

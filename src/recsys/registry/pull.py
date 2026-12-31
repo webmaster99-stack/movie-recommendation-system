@@ -21,8 +21,7 @@ from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 
 from recsys.registry.register import CHAMPION, dir_sha256
-from recsys.utils.config import load_params
-from recsys.utils.mlflow_utils import configure_mlflow
+from recsys.utils.mlflow_utils import configure_mlflow, registered_model_name
 
 
 class BundleMismatchError(RuntimeError):
@@ -37,20 +36,25 @@ def pull(client: MlflowClient, registered_model: str, alias: str, out: Path) -> 
 
 
 def download(client: MlflowClient, version: ModelVersion, out: Path) -> None:
-    """Download `version`'s bundle to `out`, checked against its registered SHA256."""
+    """Download `version`'s bundle to `out`, checked against its registered SHA256.
+
+    MLflow resolves a `models:/` URI in the process-wide registry, so `client` must be on
+    the one `configure_mlflow` selected.
+    """
     registered_model = version.name
     expected = version.tags["bundle_sha256"]
     out.parent.mkdir(parents=True, exist_ok=True)
     # Downloaded next to `out` and moved into place only once it has been checked, so a
     # failed or tampered download never leaves a bundle behind for the image build to copy.
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        downloaded = Path(
+        package = Path(
             mlflow.artifacts.download_artifacts(
-                artifact_uri=version.source,
+                artifact_uri=f"models:/{registered_model}/{version.version}",
                 dst_path=tmp,
                 tracking_uri=client.tracking_uri,
             )
         )
+        downloaded = package / "bundle"
         actual = dir_sha256(downloaded)
         if actual != expected:
             raise BundleMismatchError(
@@ -70,7 +74,7 @@ def main() -> None:
     args = parser.parse_args()
 
     configure_mlflow()
-    registered_model = load_params()["mlflow"]["registered_model"]
+    registered_model = registered_model_name()
     version = pull(MlflowClient(), registered_model, args.alias, args.out)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as file:

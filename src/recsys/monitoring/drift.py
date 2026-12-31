@@ -254,7 +254,9 @@ def build_report(
     """Write the report into `out_dir` and return its summary (also `summary.json` there)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     threshold = reference.meta["positive_threshold"]
-    recent = production.ratings[production.ratings["in_window"]]
+    # With no rows the column arrives as dtype object, and pandas would read an empty object
+    # mask as a list of columns to keep.
+    recent = production.ratings[production.ratings["in_window"].astype(bool)]
     reference_frames = build_frames(
         reference.ratings, reference.users, reference.served, reference.catalog
     )

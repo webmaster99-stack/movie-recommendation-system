@@ -35,7 +35,7 @@ api = [
     "uvicorn>=0.54.0",
 ]
 dev = [
-    "dvc>=3.55",
+    "dvc[s3]>=3.55",
     "pytest>=8.3",
     "pytest-cov>=5.0",
     "ruff>=0.7",

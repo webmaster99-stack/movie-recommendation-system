@@ -1,4 +1,8 @@
 [core]
-    remote = dagshub
-['remote "dagshub"']
-    url = https://dagshub.com/webmaster99-stack/movie-recommendation-system.dvc
+    remote = public
+['remote "public"']
+    url = https://pub-32f3de4056eb401c95dcb425ab5db15b.r2.dev/dvc
+['remote "r2"']
+    url = s3://movie-recsys-dvc/dvc
+    endpointurl = https://7ad6c10182e16f234396b440adf8a9ad.r2.cloudflarestorage.com
+    region = auto

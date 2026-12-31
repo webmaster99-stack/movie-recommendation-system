@@ -1,7 +1,9 @@
 """Stage `register`: put the exported bundle in the MLflow model registry as the challenger.
 
 The bundle is uploaded as the artifacts of an MLflow run and registered as a new version of
-`mlflow.registered_model`, with the `challenger` alias pointing at it. The version is tagged
+`mlflow.registered_model`, with the `challenger` alias pointing at it. Unity Catalog only
+takes models with a signature, so what is uploaded is a package: an `MLmodel` file holding
+the signature, next to the untouched `bundle/`. The version is tagged
 with the git commit and a SHA256 of the bundle, so a deployed API can say exactly which model
 it is serving.
 
@@ -11,16 +13,19 @@ manual step, taken after reading the model card: `python -m recsys.registry.prom
 
 import contextlib
 import hashlib
+import shutil
+import tempfile
 from pathlib import Path
 
 import mlflow
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
+from mlflow.models import Model, ModelSignature
+from mlflow.types.schema import ColSpec, Schema
 
 from recsys.evaluation.evaluate import flatten
 from recsys.registry.export import read_json
-from recsys.utils.config import load_params
-from recsys.utils.mlflow_utils import tracked_run
+from recsys.utils.mlflow_utils import log_tree, registered_model_name, tracked_run
 from recsys.utils.paths import BUNDLE_DIR
 
 CHALLENGER = "challenger"
@@ -36,8 +41,18 @@ def dir_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def write_package(bundle: Path, package: Path) -> None:
+    """What the registry stores: `bundle/` as it is, plus an `MLmodel` with a signature.
+
+    The signature says what the recommender does: liked movies in, recommended movies out,
+    both as MovieLens ids. There is no loader; the API reads the bundle itself.
+    """
+    shutil.copytree(bundle, package / "bundle")
+    movie_ids = Schema([ColSpec("long", "movie_id")])
+    Model(signature=ModelSignature(inputs=movie_ids, outputs=movie_ids)).save(package / "MLmodel")
+
+
 def main() -> None:
-    registered_model = load_params()["mlflow"]["registered_model"]
     metadata = read_json(BUNDLE_DIR / "metadata.json")
     name = metadata["model"]
 
@@ -45,14 +60,18 @@ def main() -> None:
         mlflow.log_params({**metadata["base_params"], **metadata["params"]})
         for split, metrics in metadata["metrics"].items():
             mlflow.log_metrics(flatten(metrics, split))
-        mlflow.log_artifacts(str(BUNDLE_DIR), artifact_path="bundle")
-
         client = MlflowClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            write_package(BUNDLE_DIR, Path(tmp))
+            log_tree(client, run.info.run_id, Path(tmp), "package")
+
+        registered_model = registered_model_name()
+
         with contextlib.suppress(MlflowException):  # it already exists
             client.create_registered_model(registered_model)
         version = client.create_model_version(
             name=registered_model,
-            source=f"{run.info.artifact_uri}/bundle",
+            source=f"{run.info.artifact_uri}/package",
             run_id=run.info.run_id,
             tags={
                 "model": name,

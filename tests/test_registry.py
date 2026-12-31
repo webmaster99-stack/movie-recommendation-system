@@ -6,14 +6,16 @@ import pandas as pd
 import pytest
 import yaml
 from mlflow import MlflowClient
+from mlflow.models import Model
 
 from recsys.evaluation.ease_pruning import recommend_keep, weights_size_mb
 from recsys.models import BASE_MODELS, MODELS, base_name
 from recsys.registry.export import catalog_records, headline, model_card, write_catalog
 from recsys.registry.pull import BundleMismatchError, pull
-from recsys.registry.register import CHAMPION, dir_sha256
+from recsys.registry.register import CHAMPION, dir_sha256, write_package
 from recsys.registry.select import candidate, lead, select
 from recsys.utils.config import PROJECT_ROOT, load_params
+from recsys.utils.mlflow_utils import log_tree, registered_model_name, registry_uri_for
 from recsys.utils.paths import METRICS_DIR
 
 # --- select ------------------------------------------------------------------------------
@@ -195,6 +197,59 @@ def test_dir_sha256_depends_on_names_and_contents_only(tmp_path: Path) -> None:
     assert dir_sha256(tmp_path / "a") != dir_sha256(tmp_path / "b")
 
 
+def test_package_has_a_signature_and_leaves_the_bundle_untouched(tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "items.json").write_bytes(b"[]")
+    write_package(bundle, tmp_path / "package")
+
+    assert dir_sha256(tmp_path / "package" / "bundle") == dir_sha256(bundle)
+    signature = Model.load(str(tmp_path / "package" / "MLmodel")).signature
+    assert signature.inputs.input_names() == signature.outputs.input_names() == ["movie_id"]
+
+
+@pytest.mark.parametrize(
+    ("tracking_uri", "schema", "name", "registry"),
+    [
+        ("sqlite:///mlflow.db", None, "movie-recsys", "sqlite:///mlflow.db"),
+        ("databricks", None, "workspace.default.movie_recsys", "databricks-uc"),
+        ("databricks", "main.ml", "main.ml.movie_recsys", "databricks-uc"),
+    ],
+)
+def test_registry_names_follow_the_tracking_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tracking_uri: str,
+    schema: str | None,
+    name: str,
+    registry: str,
+) -> None:
+    monkeypatch.setattr("mlflow.get_tracking_uri", lambda: tracking_uri)
+    if schema:
+        monkeypatch.setenv("MLFLOW_UC_SCHEMA", schema)
+    else:
+        monkeypatch.delenv("MLFLOW_UC_SCHEMA", raising=False)
+    assert registered_model_name() == name
+    assert registry_uri_for(tracking_uri) == registry
+
+
+def test_log_tree_keeps_subdirectories(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    (source / "model" / "base").mkdir(parents=True)
+    (source / "top.txt").write_bytes(b"top")
+    (source / "model" / "base" / "deep.txt").write_bytes(b"deep")
+
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    client = MlflowClient(tracking_uri=uri)
+    experiment = client.create_experiment("t", artifact_location=(tmp_path / "store").as_uri())
+    run_id = client.create_run(experiment).info.run_id
+    log_tree(client, run_id, source, "package")
+    log_tree(client, run_id, source, "")
+
+    assert {f.path for f in client.list_artifacts(run_id)} == {"model", "package", "top.txt"}
+    nested = client.list_artifacts(run_id, "package/model/base")
+    assert [f.path for f in nested] == ["package/model/base/deep.txt"]
+
+
 # --- EASE pruning ------------------------------------------------------------------------
 
 
@@ -246,7 +301,9 @@ def test_dvc_stages_cover_exactly_the_registered_models() -> None:
 # --- pull --------------------------------------------------------------------------------
 
 
-def registered_bundle(tmp_path: Path, sha256: str | None = None) -> MlflowClient:
+def registered_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sha256: str | None = None
+) -> MlflowClient:
     """A throwaway registry holding one two-file bundle as the champion."""
     bundle = tmp_path / "source"
     (bundle / "model").mkdir(parents=True)
@@ -255,13 +312,16 @@ def registered_bundle(tmp_path: Path, sha256: str | None = None) -> MlflowClient
 
     uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
     client = MlflowClient(tracking_uri=uri, registry_uri=uri)
+    # What `configure_mlflow` does for the real commands; restored after the test.
+    monkeypatch.setattr("mlflow.tracking._model_registry.utils._registry_uri", uri)
     experiment = client.create_experiment("t", artifact_location=(tmp_path / "store").as_uri())
     run = client.create_run(experiment)
-    client.log_artifacts(run.info.run_id, str(bundle), artifact_path="bundle")
+    write_package(bundle, tmp_path / "package")
+    client.log_artifacts(run.info.run_id, str(tmp_path / "package"), artifact_path="package")
     client.create_registered_model("tiny-recsys")
     version = client.create_model_version(
         name="tiny-recsys",
-        source=f"{run.info.artifact_uri}/bundle",
+        source=f"{run.info.artifact_uri}/package",
         run_id=run.info.run_id,
         tags={"model": "tiny", "bundle_sha256": sha256 or dir_sha256(bundle)},
     )
@@ -269,8 +329,10 @@ def registered_bundle(tmp_path: Path, sha256: str | None = None) -> MlflowClient
     return client
 
 
-def test_pull_downloads_the_registered_bundle(tmp_path: Path) -> None:
-    client = registered_bundle(tmp_path)
+def test_pull_downloads_the_registered_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = registered_bundle(tmp_path, monkeypatch)
     out = tmp_path / "out" / "bundle"
     out.mkdir(parents=True)
     (out / "stale.txt").write_text("from an earlier model", encoding="utf-8")
@@ -282,8 +344,10 @@ def test_pull_downloads_the_registered_bundle(tmp_path: Path) -> None:
     assert [p.name for p in out.parent.iterdir()] == ["bundle"]  # nothing temporary is left
 
 
-def test_pull_refuses_a_bundle_that_is_not_the_registered_one(tmp_path: Path) -> None:
-    client = registered_bundle(tmp_path, sha256="0" * 64)
+def test_pull_refuses_a_bundle_that_is_not_the_registered_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = registered_bundle(tmp_path, monkeypatch, sha256="0" * 64)
     out = tmp_path / "out" / "bundle"
     with pytest.raises(BundleMismatchError, match="tiny-recsys v1"):
         pull(client, "tiny-recsys", CHAMPION, out)
